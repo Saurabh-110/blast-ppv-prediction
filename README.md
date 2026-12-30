@@ -1,158 +1,74 @@
-# BlastIQ — ML-Based Prediction of Blast-Induced Peak Particle Velocity (PPV)
+# BlastIQ · Predicting blast-induced ground vibration
 
-## Overview
+*M.Tech. thesis, IIT Kharagpur · Python, scikit-learn, XGBoost, SHAP, Streamlit*
 
-BlastIQ is a production-grade decision-support system for mining engineers, designed to predict blast-induced ground vibration (Peak Particle Velocity) and assess structural safety compliance in accordance with DGMS (Directorate General of Mines Safety, India) standards. The system integrates physics-based modelling (CMRI empirical formula), multiple machine learning models, uncertainty quantification, and an adaptive retraining capability within a professional Streamlit dashboard.
+How closely can a regression model reproduce the peak ground vibration in a simulated blast? I compared five models on the same 240 held-out cases, using peak particle velocity (PPV) in millimetres per second as the target.
 
----
+**Random Forest achieved an R² of 0.9919 and the lowest mean absolute error (0.2374 mm/s).** Its average error was 47% lower than XGBoost’s in the [saved evaluation](results/model_metrics.csv). Both training and test cases come from the same simulation. Field performance remains untested.
 
-## Features
+## Model comparison
 
-- Physics-informed synthetic dataset using CMRI formula with realistic noise
-- Five ML models: Linear Regression, SVR, Random Forest, XGBoost, MLP
-- Multi-output prediction: PPV + Dominant Frequency + Blast Duration
-- Prediction confidence intervals using Random Forest tree variance
-- Rule-based and physics-aware recommendation engine
-- Scenario simulator for real-time parameter comparison
-- SHAP-based feature importance and local sensitivity analysis
-- Batch dataset upload with risk classification
-- Adaptive retraining on field-measured data
-- Automated structured report generation (TXT + JSON)
-- Professional dark/light mode Streamlit dashboard
+| Model | R² | MAE (mm/s) | RMSE (mm/s) | MAPE |
+|:--|--:|--:|--:|--:|
+| **Random Forest** | **0.9919** | **0.2374** | **0.5743** | **10.31%** |
+| XGBoost | 0.9463 | 0.4501 | 1.4763 | 11.86% |
+| Multilayer perceptron | 0.8300 | 0.7454 | 2.6272 | 21.84% |
+| Support vector regression | 0.7885 | 0.8458 | 2.9301 | 30.51% |
+| Linear regression | 0.3251 | 1.7888 | 5.2343 | 75.78% |
 
----
+![Predicted versus simulated PPV for all five models. Random Forest tracks the diagonal most closely.](figures/actual_vs_predicted.png)
 
-## Repository Structure
+Each dot represents a test case. Points below the dashed line show underprediction. Linear regression misses many of the larger values, while Random Forest stays closer to the line. The [residual plots](figures/residual_analysis.png) show how errors vary across predictions.
 
-```
-blast_ppv_prediction/
-├── app.py                  # Streamlit dashboard (8 tabs)
-├── run_all.py              # Master pipeline script
-├── requirements.txt
-├── README.md
-├── src/
-│   ├── data_generation.py  # Physics-based dataset generation
-│   ├── preprocessing.py    # Feature engineering, scaling, splitting
-│   ├── train_models.py     # All ML model training
-│   ├── evaluate.py         # Metrics, comparison, plots
-│   ├── shap_analysis.py    # SHAP feature importance
-│   ├── multi_output.py     # Multi-target regression
-│   ├── recommendation_engine.py  # Rule-based safety recommendations
-│   ├── uncertainty.py      # Confidence interval estimation
-│   └── utils.py            # Shared utilities
-├── data/                   # Generated dataset (CSV)
-├── models/                 # Saved model files (.pkl)
-├── results/                # Metrics and prediction outputs
-└── figures/                # Evaluation and SHAP plots
-```
+## Why scaled distance ranked first
 
----
+I used [SHAP to explain XGBoost](src/shap_analysis.py), the default dashboard model. Across the 240 test cases, **scaled distance** had the largest mean absolute SHAP value, followed by distance and charge per delay. The [simulator](src/data_generation.py) uses scaled distance to generate PPV and supplies it as an input. That helps explain the high scores and makes the feature ranking a useful check on what XGBoost learned.
 
-## Installation
+[Feature importance chart](figures/shap_importance.png) · [SHAP beeswarm](figures/shap_beeswarm.png) · [Feature rankings](results/shap_importance.csv)
+
+## How the experiment works
+
+1. **Generate the data.** The [dataset](data/blast_dataset.csv) contains 1,200 synthetic records with nine inputs and three targets. The generator adds noise to a CMRI-based vibration model and caps each target at its 99th percentile before splitting. This limits what the benchmark can tell us about extreme cases.
+2. **Split and scale.** [Preprocessing](src/preprocessing.py) assigns 960 rows to training and 240 to testing with `random_state=42`. Only SVR and the neural network use standardized inputs. The scaler is fitted on training rows.
+3. **Fit and compare.** The [training script](src/train_models.py) fits each regressor to `log1p(PPV)`. The [evaluation script](src/evaluate.py) applies `expm1` once to return predictions to mm/s before calculating errors.
+4. **Explore additional targets.** A [separate XGBoost model](src/multi_output.py) predicts PPV, dominant frequency and duration. Its [prediction file](results/multi_output_predictions.csv) contains estimates for all three targets. The table above covers PPV only.
+
+## Run locally
+
+The pipeline was tested with Python 3.12 on Linux. Start with a fresh clone because [run_all.py](run_all.py) regenerates the dataset, model files, metrics and figures.
 
 ```bash
-# Clone the repository
-git clone https://github.com/your-username/blast_ppv_prediction.git
-cd blast_ppv_prediction
-
-# Create virtual environment
-python -m venv venv
-source venv/bin/activate      # Windows: venv\Scripts\activate
-
-# Install dependencies
-pip install -r requirements.txt
+git clone https://github.com/Saurabh-110/blast-ppv-prediction.git
+cd blast-ppv-prediction
 ```
 
----
+**Windows PowerShell**
 
-## Usage
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe run_all.py
+.\.venv\Scripts\python.exe -m streamlit run app.py
+```
 
-**Step 1: Run the full pipeline (required once)**
+**macOS or Linux**
+
 ```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 python run_all.py
-```
-This generates the dataset, trains all models, evaluates performance, and runs SHAP analysis. Estimated runtime: 3–8 minutes depending on hardware.
-
-**Step 2: Launch the dashboard**
-```bash
-streamlit run app.py
-```
-The dashboard opens at `http://localhost:8501`.
-
----
-
-## Dashboard Tabs
-
-| Tab | Description |
-|-----|-------------|
-| Prediction & Compliance | PPV prediction with gauge, CMRI comparison, confidence interval, DGMS compliance status |
-| Explainability | SHAP feature importance + local sensitivity analysis |
-| Safety Visualization | PPV–distance attenuation curves with DGMS zone overlays |
-| Multi-Output | Simultaneous prediction of PPV, frequency, and duration |
-| Scenario Simulator | Real-time baseline vs. alternative parameter comparison |
-| Dataset Upload | Batch prediction on uploaded CSV with risk classification |
-| Adaptive Learning | Retrain XGBoost on field-measured data |
-| Report Generator | Structured text/JSON blast assessment report |
-
----
-
-## DGMS Compliance Limits
-
-| PPV (mm/s) | Classification |
-|------------|----------------|
-| < 5        | Safe           |
-| 5 – 10     | Caution        |
-| 10 – 25    | Danger         |
-| > 25       | Critical       |
-
-Source: DGMS Circular No. 7 of 1997, CMRI Blasting Guidelines.
-
----
-
-## Example Prediction
-
-```python
-from src.utils import predict_ppv
-
-inputs = {
-    "charge_per_delay_kg": 120,
-    "distance_m": 200,
-    "burden_m": 3.2,
-    "spacing_m": 4.0,
-    "hole_depth_m": 8.0,
-    "num_holes": 20,
-    "stemming_length_m": 1.8,
-    "rock_density_kgm3": 2700,
-    "scaled_distance": 200 / (120 ** 0.5),
-}
-
-ppv = predict_ppv(inputs, model_name="XGBoost")
-print(f"Predicted PPV: {ppv:.3f} mm/s")
+python -m streamlit run app.py
 ```
 
----
+Open the local URL printed by Streamlit. To review a fresh run, check `results/model_metrics.csv` and `results/shap_importance.csv`. The [requirements](requirements.txt) specify minimum versions, so scores can vary between environments.
 
-## Dataset Description
+## Dashboard and limitations
 
-The synthetic dataset (1,200 samples) is generated using the CMRI predictor equation:
+The [Streamlit app](app.py) includes scenario comparisons, feature explanations, batch predictions and downloadable reports. To explore the CSV workflow, use `data/blast_dataset.csv` in **Dataset Upload**. The [upload check](src/utils.py) requires all nine feature columns and at least ten rows.
 
-```
-PPV = K × (√Q / D)^n
-```
+> **Known issue**
+>
+> The dashboard applies `expm1` a second time to some predictions that are already in mm/s. This can inflate displayed values and make them disagree with batch labels. Use the offline evaluation for model comparisons.
 
-where K = 200, n = 1.6 are typical site constants for Indian hard-rock mines. Multiplicative Gaussian noise (σ = 12%) is applied to simulate field measurement uncertainty. Features include charge per delay, monitoring distance, burden, spacing, hole depth, number of holes, stemming length, rock density, and scaled distance.
-
----
-
-## Dependencies
-
-| Package | Purpose |
-|---------|---------|
-| scikit-learn | ML models, preprocessing |
-| xgboost | Gradient boosting |
-| shap | Explainability |
-| plotly | Interactive charts |
-| streamlit | Web dashboard |
-| matplotlib | Static evaluation plots |
-| joblib | Model serialisation |
-
+The [uncertainty estimates](src/uncertainty.py) use variation across trees for Random Forest and an assumed spread for other models. Their coverage has not been calibrated against field measurements. Use this project only as a research demonstration. Operational safety and regulatory compliance are outside its scope.
