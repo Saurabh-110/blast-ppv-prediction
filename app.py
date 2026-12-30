@@ -26,33 +26,25 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from src.preprocessing import FEATURE_COLS
 
-# IMPORT ALIASING
+# Inference helpers already return predictions in physical units.
 from src.utils import (
-    predict_ppv as raw_predict_ppv, 
+    predict_ppv, predict_rows,
     cmri_ppv_formula, generate_report,
     validate_upload, batch_predict,
     RISK_COLOURS, RISK_EMOJI,
 )
 from src.recommendation_engine import recommend, classify_risk, DGMS_SAFE, DGMS_CAUTION, DGMS_DAMAGE
-from src.uncertainty import predict_with_uncertainty as raw_predict_with_uncertainty
-from src.multi_output import predict_multi as raw_predict_multi
+from src.uncertainty import predict_with_uncertainty
+from src.multi_output import predict_multi
 
-# ── PHYSICAL SCALING WRAPPERS (WITH JSON FIX) ──────────────────────────────
-# We wrap outputs in float() to prevent the "Not JSON Serializable" NumPy bug
 
-def predict_ppv(params, model_name):
-    return float(np.expm1(raw_predict_ppv(params, model_name)))
+def distance_curve(params, distances, model_name):
+    """Predict an entire chart in one call instead of loading a model per point."""
+    rows = pd.DataFrame([params] * len(distances))
+    rows["distance_m"] = distances
+    rows["scaled_distance"] = distances / np.sqrt(params["charge_per_delay_kg"])
+    return predict_rows(rows[FEATURE_COLS].values, model_name)
 
-def predict_with_uncertainty(params, model_name):
-    res = raw_predict_with_uncertainty(params, model_name)
-    res["prediction"] = float(np.expm1(res["prediction"]))
-    res["std_dev"] = float(np.expm1(res["std_dev"])) 
-    return res
-
-def predict_multi(params):
-    res = raw_predict_multi(params)
-    res["PPV_mms"] = float(np.expm1(res["PPV_mms"]))
-    return res
 
 # ── Page config ─────────────────────────────────────────────────────────────
 st.set_page_config(
@@ -485,7 +477,7 @@ def tab_explainability(params, dark):
 
 
 # ── Tab 3: Safety Visualization ───────────────────────────────────────────────
-def tab_safety(params, dark):
+def tab_safety(params, model_name, dark):
     st.markdown('<div class="section-header">PPV–Distance Attenuation & DGMS Limit Zones</div>',
                 unsafe_allow_html=True)
 
@@ -493,10 +485,8 @@ def tab_safety(params, dark):
     Q = params["charge_per_delay_kg"]
 
     ppv_curve = [cmri_ppv_formula(Q, d) for d in distances]
-    ml_curve  = [predict_ppv({**params, "distance_m": d,
-                               "scaled_distance": d / (Q ** 0.5)}, "XGBoost")
-                 for d in distances]
-    current_ppv = predict_ppv(params, "XGBoost")
+    ml_curve = distance_curve(params, distances, model_name)
+    current_ppv = predict_ppv(params, model_name)
 
     fig = go.Figure()
     
@@ -519,7 +509,7 @@ def tab_safety(params, dark):
         line=dict(color="#58a6ff", width=2, dash="dot"),
     ))
     fig.add_trace(go.Scatter(
-        x=distances, y=ml_curve, name="XGBoost (ML)",
+        x=distances, y=ml_curve, name=model_name,
         line=dict(color="#f0a500", width=2.5),
     ))
     fig.add_trace(go.Scatter(
@@ -607,22 +597,10 @@ def tab_multi_output(params, dark):
 
     st.markdown("")
 
-    # Risk interpretation
-    interp = {
-        "SAFE":     ("No damage risk to structures. Residential buildings, hospitals, and "
-                     "schools within proximity remain unaffected."),
-        "CAUTION":  ("Minor cracking possible in poorly plastered surfaces. Sensitive "
-                     "instruments may be affected. Deploy monitoring instruments."),
-        "DANGER":   ("Structural damage likely in older masonry buildings. Halt all work "
-                     "near fragile infrastructure. File DGMS vibration report."),
-        "CRITICAL": ("Severe structural damage imminent. All operations must cease. "
-                     "Emergency DGMS notification mandatory per CMRI Circular 1997."),
-    }
-
     st.markdown(
         f'<div class="risk-banner" style="background:{hex_to_rgba(RISK_COLOURS[risk], 0.15)}; '
         f'border:2px solid {RISK_COLOURS[risk]}; color:{RISK_COLOURS[risk]};">'
-        f'{RISK_EMOJI[risk]} {risk} — {interp[risk]}'
+        f'{RISK_EMOJI[risk]} {risk} — Illustrative model band only. Field safety has not been evaluated.'
         f'</div>',
         unsafe_allow_html=True,
     )
@@ -659,7 +637,7 @@ def tab_multi_output(params, dark):
 
 
 # ── Tab 5: Scenario Simulator ─────────────────────────────────────────────────
-def tab_simulator(params, dark):
+def tab_simulator(params, model_name, dark):
     st.markdown('<div class="section-header">Scenario Simulator — Live Parameter Comparison</div>',
                 unsafe_allow_html=True)
 
@@ -669,7 +647,7 @@ def tab_simulator(params, dark):
 
     with col_a:
         st.markdown("**Baseline (from sidebar)**")
-        base_ppv = predict_ppv(params, "XGBoost")
+        base_ppv = predict_ppv(params, model_name)
         st.metric("Baseline PPV", f"{base_ppv:.3f} mm/s", help="From sidebar parameters")
 
     with col_b:
@@ -684,7 +662,7 @@ def tab_simulator(params, dark):
     alt_params["stemming_length_m"]   = alt_st
     alt_params["scaled_distance"]     = alt_D / (alt_Q ** 0.5)
 
-    alt_ppv = predict_ppv(alt_params, "XGBoost")
+    alt_ppv = predict_ppv(alt_params, model_name)
     delta   = alt_ppv - base_ppv
 
     st.metric(
@@ -715,12 +693,8 @@ def tab_simulator(params, dark):
 
     # Distance sweep comparison
     distances = np.linspace(20, 600, 200)
-    base_curve = [predict_ppv({**params, "distance_m": d,
-                                "scaled_distance": d / (params["charge_per_delay_kg"] ** 0.5)},
-                               "XGBoost") for d in distances]
-    alt_curve  = [predict_ppv({**alt_params, "distance_m": d,
-                                "scaled_distance": d / (alt_Q ** 0.5)},
-                               "XGBoost") for d in distances]
+    base_curve = distance_curve(params, distances, model_name)
+    alt_curve = distance_curve(alt_params, distances, model_name)
 
     fig2 = go.Figure()
     fig2.add_trace(go.Scatter(x=distances, y=base_curve, name="Baseline", line=dict(color="#58a6ff", width=2)))
@@ -768,7 +742,6 @@ def tab_upload(dark):
         if st.button("Run Batch Prediction"):
             with st.spinner("Running predictions..."):
                 results = batch_predict(df, model_choice)
-                results["predicted_PPV_mms"] = np.expm1(results["predicted_PPV_mms"])
             st.dataframe(results, use_container_width=True)
 
             # Distribution chart
@@ -853,20 +826,20 @@ def tab_adaptive(dark):
             st.success("Model retrained and saved as `models/XGBoost_adaptive.pkl`.")
             st.info(
                 "Reload the application to use the updated model. "
-                "The adaptive model will be used automatically for future predictions."
+                "The saved model is separate from the dashboard models."
             )
 
 
 # ── Tab 8: Report Generator ───────────────────────────────────────────────────
-def tab_report(params, dark):
+def tab_report(params, model_name, dark):
     st.markdown('<div class="section-header">Automated Blast Vibration Assessment Report</div>',
                 unsafe_allow_html=True)
 
-    unc  = predict_with_uncertainty(params, "XGBoost")
+    unc  = predict_with_uncertainty(params, model_name)
     ppv  = float(unc["prediction"]) # Enforce native float
     rec  = recommend(params, ppv)
 
-    report_text = generate_report(params, ppv, unc, rec)
+    report_text = f"Model: {model_name}\n" + generate_report(params, ppv, unc, rec)
 
     st.code(report_text, language=None)
 
@@ -880,6 +853,7 @@ def tab_report(params, dark):
     # Structured JSON for API use
     import json
     report_json = {
+        "model": model_name,
         "blast_parameters": params,
         "prediction": {"PPV_mms": ppv, "uncertainty": unc},
         # FIX: Wrap in native Python bool() to prevent 'bool_ is not JSON serializable'
@@ -915,7 +889,7 @@ def main():
     )
     st.caption(
         "ML-Based Prediction of Blast-Induced Peak Particle Velocity | "
-        "CMRI Physics · DGMS Compliance · Adaptive Learning"
+        "Research demo trained on simulated data. Do not use for safety or compliance decisions."
     )
     st.markdown("---")
 
@@ -932,12 +906,12 @@ def main():
 
     with tabs[0]: tab_prediction(params, model_name, dark)
     with tabs[1]: tab_explainability(params, dark)
-    with tabs[2]: tab_safety(params, dark)
+    with tabs[2]: tab_safety(params, model_name, dark)
     with tabs[3]: tab_multi_output(params, dark)
-    with tabs[4]: tab_simulator(params, dark)
+    with tabs[4]: tab_simulator(params, model_name, dark)
     with tabs[5]: tab_upload(dark)
     with tabs[6]: tab_adaptive(dark)
-    with tabs[7]: tab_report(params, dark)
+    with tabs[7]: tab_report(params, model_name, dark)
 
 
 if __name__ == "__main__":

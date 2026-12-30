@@ -67,8 +67,6 @@ Open the local URL printed by Streamlit. To review a fresh run, check `results/m
 
 The [Streamlit app](app.py) includes scenario comparisons, feature explanations, batch predictions and downloadable reports. To explore the CSV workflow, use `data/blast_dataset.csv` in **Dataset Upload**. The [upload check](src/utils.py) requires all nine feature columns and at least ten rows.
 
-> **Known issue**
->
-> The dashboard applies `expm1` a second time to some predictions that are already in mm/s. This can inflate displayed values and make them disagree with batch labels. Use the offline evaluation for model comparisons.
+**Checking prediction units.** The dashboard, CSV downloads and reports use the same PPV conversion as the offline evaluation. The report follows the sidebar model. SHAP and the multi-output model use XGBoost independently. After training, run `python -m unittest discover -s tests` to check prediction consistency.
 
 The [uncertainty estimates](src/uncertainty.py) use variation across trees for Random Forest and an assumed spread for other models. Their coverage has not been calibrated against field measurements. Use this project only as a research demonstration. Operational safety and regulatory compliance are outside its scope.

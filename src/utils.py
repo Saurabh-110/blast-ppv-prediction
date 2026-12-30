@@ -41,23 +41,18 @@ def load_scaler():
     return joblib.load(os.path.join(MODEL_DIR, "scaler.pkl"))
 
 
-def predict_ppv(inputs: dict, model_name: str = "XGBoost") -> float:
-    """
-    Single-point PPV prediction.
-
-    Returns
-    -------
-    PPV in mm/s (float)
-    """
-    X = np.array([[inputs[c] for c in FEATURE_COLS]])
-    model = load_model(model_name)
-
+def predict_rows(X, model_name="XGBoost", *, model=None):
+    """Return PPV in mm/s for rows ordered by FEATURE_COLS, as in evaluation."""
+    if model is None:
+        model = load_model(model_name)
     if model_name in ("SVR", "MLP"):
-        scaler = load_scaler()
-        X = scaler.transform(X)
+        X = load_scaler().transform(pd.DataFrame(X, columns=FEATURE_COLS))
+    return np.expm1(model.predict(X))
 
-    log_pred = model.predict(X)[0]
-    return float(np.expm1(log_pred))
+
+def predict_ppv(inputs: dict, model_name: str = "XGBoost") -> float:
+    row = np.array([[inputs[c] for c in FEATURE_COLS]])
+    return float(predict_rows(row, model_name)[0])
 
 
 def cmri_ppv_formula(charge_per_delay: float, distance: float,
@@ -78,7 +73,7 @@ def generate_report(inputs: dict, prediction: float,
 
     lines = [
         "=" * 64,
-        "  BLAST VIBRATION ASSESSMENT REPORT",
+        "  BLAST VIBRATION RESEARCH DEMO | SIMULATED TRAINING DATA",
         f"  Generated: {ts}",
         "=" * 64,
         "",
@@ -97,7 +92,7 @@ def generate_report(inputs: dict, prediction: float,
         "2. PREDICTION RESULTS",
         "-" * 40,
         f"   Predicted PPV           : {prediction:>8.3f} mm/s",
-        f"   95% Confidence Interval : [{uncertainty.get('lower_95', 0):.3f}, {uncertainty.get('upper_95', 0):.3f}] mm/s",
+        f"   Estimated spread        : [{uncertainty.get('lower_95', 0):.3f}, {uncertainty.get('upper_95', 0):.3f}] mm/s",
         f"   Standard Deviation      : {uncertainty.get('std_dev', 0):.3f} mm/s",
         "",
         "3. COMPLIANCE STATUS",
@@ -138,15 +133,7 @@ def validate_upload(df: pd.DataFrame) -> tuple[bool, str]:
 
 def batch_predict(df: pd.DataFrame, model_name: str = "XGBoost") -> pd.DataFrame:
     """Run batch PPV prediction on an uploaded DataFrame."""
-    X = df[FEATURE_COLS].values
-    model = load_model(model_name)
-
-    if model_name in ("SVR", "MLP"):
-        scaler = load_scaler()
-        X = scaler.transform(X)
-
-    log_preds = model.predict(X)
-    preds     = np.expm1(log_preds)
+    preds = predict_rows(df[FEATURE_COLS].values, model_name).astype(float)
 
     result = df[FEATURE_COLS].copy()
     result["predicted_PPV_mms"] = preds.round(4)
